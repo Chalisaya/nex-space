@@ -7,21 +7,108 @@ export const MAP_WIDTH = 40;
 export const MAP_HEIGHT = 36;
 export const TILE_SIZE = 32;
 
+export interface MapJSON {
+    map_name: string;
+    tile_size: number;
+    dimensions: { width: number; height: number };
+    layers: {
+        background: any[][];
+        collision: number[][];
+        objects: Array<{
+            id: string;
+            x: number;
+            y: number;
+            type: string;
+            collidable: boolean;
+            texture?: string;
+            frame?: number;
+            animated?: boolean;
+            interactable?: boolean;
+        }>;
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Conversion helper to generate MapJSON from 2D arrays
+// ---------------------------------------------------------------------------
+export const convertMapToJSON = (
+    mapName: string,
+    width: number,
+    height: number,
+    floorLayer: any[][],
+    decorationLayer: any[][],
+    objectLayer: any[][],
+    isBlockingObject: (obj: any) => boolean,
+    isWallTile: (tile: any) => boolean,
+    isInteractiveObject: (obj: any) => boolean,
+    isAnimatedTile: (obj: any) => boolean
+): MapJSON => {
+    const collision: number[][] = Array.from({ length: height }, () => Array(width).fill(0));
+    const objects: any[] = [];
+    
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const floor = floorLayer[y][x];
+            const obj = objectLayer[y][x];
+            const dec = decorationLayer[y][x];
+            
+            if ((floor && isWallTile(floor)) || (obj && isBlockingObject(obj))) {
+                collision[y][x] = 1;
+            }
+            
+            let objIdCount = 0;
+            if (dec) {
+                objects.push({
+                    id: `dec_${x}_${y}_${objIdCount++}`,
+                    x, y, type: 'decoration',
+                    collidable: false,
+                    texture: dec.texture,
+                    frame: dec.frame,
+                    animated: isAnimatedTile(dec),
+                    interactable: false
+                });
+            }
+            if (obj) {
+                objects.push({
+                    id: `obj_${x}_${y}_${objIdCount++}`,
+                    x, y, type: 'furniture',
+                    collidable: isBlockingObject(obj),
+                    texture: obj.texture,
+                    frame: obj.frame,
+                    animated: isAnimatedTile(obj),
+                    interactable: isInteractiveObject(obj)
+                });
+            }
+        }
+    }
+    
+    return {
+        map_name: mapName,
+        tile_size: TILE_SIZE,
+        dimensions: { width, height },
+        layers: {
+            background: floorLayer,
+            collision,
+            objects
+        }
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Tile definitions — texture 'gather_tiles' from gather_office_tileset.png
 // ---------------------------------------------------------------------------
 export const TILES = {
     // Row 0: Floor + core furniture (0-15)
-    CARPET:          { texture: 'gather_tiles', frame: 0 },
+    CARPET:          { texture: 'ai_floor' },
     WOOD_DECK:       { texture: 'gather_tiles', frame: 1 },
     BATH_TILE:       { texture: 'gather_tiles', frame: 2 },
-    WALL:            { texture: 'gather_tiles', frame: 3 },
+    WALL:            { texture: 'ai_wall' },
     GLASS:           { texture: 'gather_tiles', frame: 4 },
-    DESK:            { texture: 'gather_tiles', frame: 5 },
+    DESK:            { texture: 'ai_desk' },
     CHAIR:           { texture: 'gather_tiles', frame: 6 },
     MEETING_TABLE:   { texture: 'gather_tiles', frame: 7 },
     COUNTER:         { texture: 'gather_tiles', frame: 8 },
-    PLANT:           { texture: 'gather_tiles', frame: 9 },
+    PLANT:           { texture: 'ai_plant' },
     STAIRS:          { texture: 'gather_tiles', frame: 10 },
     PORTAL:          { texture: 'gather_tiles', frame: 11 },
     TOILET:          { texture: 'gather_tiles', frame: 12 },
@@ -36,10 +123,10 @@ export const TILES = {
     MONITOR:         { texture: 'gather_tiles', frame: 19 },
     BOOKSHELF:       { texture: 'gather_tiles', frame: 20 },
     WHITEBOARD:      { texture: 'gather_tiles', frame: 21 },
-    WATER_COOLER:    { texture: 'gather_tiles', frame: 22 },
+    WATER_COOLER:    { texture: 'ai_water_cooler' },
     RUG:             { texture: 'gather_tiles', frame: 23 },
     FILING_CABINET:  { texture: 'gather_tiles', frame: 24 },
-    COFFEE_MACHINE:  { texture: 'gather_tiles', frame: 25 },
+    COFFEE_MACHINE:  { texture: 'ai_coffee' },
     CARPET_ALT:      { texture: 'gather_tiles', frame: 26 },
     WOOD_ALT:        { texture: 'gather_tiles', frame: 27 },
     TRASH_CAN:       { texture: 'gather_tiles', frame: 28 },
@@ -59,17 +146,22 @@ export const TILES = {
     SNACK_SHELF:     { texture: 'gather_tiles', frame: 40 },
     PAPER_TOWEL:     { texture: 'gather_tiles', frame: 41 },
     PITCHER:         { texture: 'gather_tiles', frame: 42 },
+
+    // Phase 8: AI Generated Assets
+    AI_DESK:         { texture: 'ai_desk' },
+    AI_WATER_COOLER: { texture: 'ai_water_cooler' },
+    AI_COFFEE:       { texture: 'ai_coffee' },
+    AI_PLANT:        { texture: 'ai_plant' },
 };
 
-// ---------------------------------------------------------------------------
-// Collision helper — returns true if a floor tile should block movement
-// ---------------------------------------------------------------------------
+// =============================================================================
+// Helper functions for MainScene
+// =============================================================================
 export const isWallTile = (tile: any): boolean => {
-    return tile === TILES.WALL || tile === TILES.GLASS ||
-           tile === TILES.COUNTER || tile === TILES.RAILING ||
+    return tile === TILES.WALL || tile === TILES.GLASS || 
+           tile === TILES.COUNTER || tile === TILES.RAILING || 
            tile === TILES.VOID;
 };
-
 // ---------------------------------------------------------------------------
 // Object collision — these objects on objectLayer block movement
 // ---------------------------------------------------------------------------
@@ -80,7 +172,9 @@ export const isBlockingObject = (tile: any): boolean => {
            tile === TILES.PRES_SCREEN || tile === TILES.SNACK_SHELF ||
            tile === TILES.SOFA || tile === TILES.TOILET || tile === TILES.SINK ||
            tile === TILES.WATER_COOLER || tile === TILES.COFFEE_MACHINE ||
-           tile === TILES.MICROWAVE;
+           tile === TILES.MICROWAVE ||
+           tile === TILES.AI_DESK || tile === TILES.AI_WATER_COOLER || 
+           tile === TILES.AI_COFFEE || tile === TILES.AI_PLANT;
 };
 
 // ---------------------------------------------------------------------------
@@ -419,3 +513,19 @@ export const getZone = (worldX: number, worldY: number): string => {
     }
     return 'public';
 };
+
+// =============================================================================
+// Export JSON Map representations for new architecture
+// =============================================================================
+export const defaultMapJson = convertMapToJSON(
+    'Office_Layout_M',
+    MAP_WIDTH,
+    MAP_HEIGHT,
+    floorLayer,
+    decorationLayer,
+    objectLayer,
+    isBlockingObject,
+    isWallTile,
+    (obj) => false, // interactive objects (simplified)
+    (obj) => isAnimatedTile(obj) !== null
+);

@@ -3,7 +3,8 @@ import { socket } from '../socket';
 import {
     floorLayer as defaultFloorLayer, decorationLayer as defaultDecorationLayer, objectLayer as defaultObjectLayer,
     TILE_SIZE, MAP_WIDTH as DEFAULT_MAP_WIDTH, MAP_HEIGHT as DEFAULT_MAP_HEIGHT,
-    getZone as defaultGetZone, isWallTile, isBlockingObject, isAnimatedTile, isInteractiveObject
+    getZone as defaultGetZone, isWallTile, isBlockingObject, isAnimatedTile, isInteractiveObject,
+    defaultMapJson, type MapJSON
 } from './MapData';
 import { generateMap, type OfficeSize, type GeneratedMap } from './MapGenerator';
 
@@ -26,12 +27,10 @@ export default class MainScene extends Phaser.Scene {
     private deskLabels: Record<string, Phaser.GameObjects.Text> = {};
     private deskZonesData: { id: string, x: number, y: number, w: number, h: number }[] = [];
 
-    // Phase 7: Dynamic map data
+    // Phase 7/8: Dynamic JSON-based map data
     private mapWidth = DEFAULT_MAP_WIDTH;
     private mapHeight = DEFAULT_MAP_HEIGHT;
-    private currentFloorLayer = defaultFloorLayer;
-    private currentDecorationLayer = defaultDecorationLayer;
-    private currentObjectLayer = defaultObjectLayer;
+    private mapJson!: MapJSON;
     private currentGetZone = defaultGetZone;
 
     constructor() {
@@ -45,29 +44,29 @@ export default class MainScene extends Phaser.Scene {
         // Phase 5: Custom Character Sprites
         this.load.spritesheet('char_base', '/assets/characters/char_base.png', { frameWidth: 32, frameHeight: 32 });
         this.load.spritesheet('char_shirt', '/assets/characters/char_shirt.png', { frameWidth: 32, frameHeight: 32 });
+
+        // Phase 8: AI Generated Assets
+        this.load.image('ai_desk', '/assets/tiles/computer_desk_ai.png');
+        this.load.image('ai_water_cooler', '/assets/tiles/water_cooler_ai.png');
+        this.load.image('ai_coffee', '/assets/tiles/coffee_station_ai.png');
+        this.load.image('ai_plant', '/assets/tiles/potted_plant_ai.png');
+        this.load.image('ai_floor', '/assets/tiles/floor_tile_ai.png');
+        this.load.image('ai_wall', '/assets/tiles/wall_tile_ai.png');
     }
 
     create() {
         this.cameras.main.setBackgroundColor('#4a6741');
         this.walls = this.physics.add.staticGroup();
 
-        // Phase 7: Read officeSize from registry and generate map
+        // Phase 7/8: Read officeSize from registry and load JSON map
         const officeSize: OfficeSize = this.registry.get('officeSize') || 'M';
         if (officeSize !== 'M') {
             const gen: GeneratedMap = generateMap(officeSize);
-            this.mapWidth = gen.width;
-            this.mapHeight = gen.height;
-            this.currentFloorLayer = gen.floorLayer;
-            this.currentDecorationLayer = gen.decorationLayer;
-            this.currentObjectLayer = gen.objectLayer;
+            this.mapJson = gen.json;
             this.currentGetZone = gen.getZone;
             this.deskZonesData = gen.deskZones;
         } else {
-            this.mapWidth = DEFAULT_MAP_WIDTH;
-            this.mapHeight = DEFAULT_MAP_HEIGHT;
-            this.currentFloorLayer = defaultFloorLayer;
-            this.currentDecorationLayer = defaultDecorationLayer;
-            this.currentObjectLayer = defaultObjectLayer;
+            this.mapJson = defaultMapJson;
             this.currentGetZone = defaultGetZone;
             // Build default deskZones for M-size map
             this.deskZonesData = [];
@@ -82,6 +81,8 @@ export default class MainScene extends Phaser.Scene {
                 }
             }
         }
+        this.mapWidth = this.mapJson.dimensions.width;
+        this.mapHeight = this.mapJson.dimensions.height;
 
         // Phase 5: Private Zone Overlay
         this.privateZoneOverlay = this.add.rectangle(
@@ -132,6 +133,18 @@ export default class MainScene extends Phaser.Scene {
             window.dispatchEvent(new CustomEvent('zoom-changed', { detail: { zoom: newZoom } }));
         });
 
+        // Phase 8: Click to log grid coordinates
+        this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+            // Get world coordinates (taking camera zoom/pan into account)
+            const worldX = this.cameras.main.getWorldPoint(pointer.x, pointer.y).x;
+            const worldY = this.cameras.main.getWorldPoint(pointer.x, pointer.y).y;
+            
+            const gridX = Math.floor(worldX / TILE_SIZE);
+            const gridY = Math.floor(worldY / TILE_SIZE);
+            
+            console.log(`[Map Click] Screen: (${pointer.x}, ${pointer.y}) => Grid: (${gridX}, ${gridY})`);
+        });
+
         // =====================================================================
         // LAYER 0: Floor tiles (depth 0)
         // =====================================================================
@@ -140,68 +153,80 @@ export default class MainScene extends Phaser.Scene {
                 const tileX = x * TILE_SIZE + TILE_SIZE / 2;
                 const tileY = y * TILE_SIZE + TILE_SIZE / 2;
 
-                const floorTile = this.currentFloorLayer[y][x];
+                const floorTile = this.mapJson.layers.background[y][x];
                 if (floorTile) {
                     if (isWallTile(floorTile)) {
                         const wall = this.walls.create(tileX, tileY, floorTile.texture, floorTile.frame);
                         wall.setDepth(1);
+                        if (floorTile.texture.startsWith('ai_')) {
+                            wall.setDisplaySize(32, 32);
+                        }
                         wall.refreshBody();
                     } else {
                         const sprite = this.add.sprite(tileX, tileY, floorTile.texture, floorTile.frame);
                         sprite.setDepth(0);
+                        if (floorTile.texture.startsWith('ai_')) {
+                            sprite.setDisplaySize(32, 32);
+                        }
                     }
                 }
             }
         }
 
         // =====================================================================
-        // LAYER 1: Decorations (depth 1 — non-blocking visual overlays)
+        // LAYER 1 & 2: Decorations and Objects from JSON
         // =====================================================================
-        for (let y = 0; y < this.mapHeight; y++) {
-            for (let x = 0; x < this.mapWidth; x++) {
-                const decoTile = this.currentDecorationLayer[y][x];
-                if (decoTile) {
-                    const tileX = x * TILE_SIZE + TILE_SIZE / 2;
-                    const tileY = y * TILE_SIZE + TILE_SIZE / 2;
-                    const sprite = this.add.sprite(tileX, tileY, decoTile.texture, decoTile.frame);
-                    sprite.setDepth(1);
-                    sprite.setAlpha(0.85);  // Slightly transparent for overlay feel
+        for (const obj of this.mapJson.layers.objects) {
+            const tileX = obj.x * TILE_SIZE + TILE_SIZE / 2;
+            const tileY = obj.y * TILE_SIZE + TILE_SIZE / 2;
+
+            if (obj.type === 'decoration') {
+                const sprite = this.add.sprite(tileX, tileY, obj.texture as string, obj.frame);
+                sprite.setDepth(1);
+                sprite.setAlpha(0.85);
+            } else {
+                if (obj.collidable) {
+                    // Blocking objects: add to physics group
+                    const wallObj = this.walls.create(tileX, tileY, obj.texture as string, obj.frame);
+                    wallObj.setDepth(tileY);  // Y-sorted depth
+                    
+                    if (obj.texture === 'ai_desk') {
+                        wallObj.setDisplaySize(64, 64);
+                    } else if (obj.texture?.startsWith('ai_')) {
+                        wallObj.setDisplaySize(32, 32);
+                    }
+                    wallObj.refreshBody();
+                } else {
+                    // Non-blocking decorative objects (chairs, plants, lamps, etc.)
+                    const sprite = this.add.sprite(tileX, tileY, obj.texture as string, obj.frame);
+                    sprite.setDepth(tileY);  // Y-sorted depth
+                    
+                    if (obj.texture === 'ai_desk') {
+                        sprite.setDisplaySize(64, 64);
+                    } else if (obj.texture?.startsWith('ai_')) {
+                        sprite.setDisplaySize(32, 32);
+                    }
                 }
-            }
-        }
 
-        // =====================================================================
-        // LAYER 2: Objects / Furniture (depth = Y-based for depth sorting)
-        // =====================================================================
-        for (let y = 0; y < this.mapHeight; y++) {
-            for (let x = 0; x < this.mapWidth; x++) {
-                const objTile = this.currentObjectLayer[y][x];
-                if (objTile) {
-                    const tileX = x * TILE_SIZE + TILE_SIZE / 2;
-                    const tileY = y * TILE_SIZE + TILE_SIZE / 2;
-
-                    if (isBlockingObject(objTile)) {
-                        // Blocking objects: add to physics group
-                        const obj = this.walls.create(tileX, tileY, objTile.texture, objTile.frame);
-                        obj.setDepth(tileY);  // Y-sorted depth
-                        obj.refreshBody();
-                    } else {
-                        // Non-blocking decorative objects (chairs, plants, lamps, etc.)
-                        const sprite = this.add.sprite(tileX, tileY, objTile.texture, objTile.frame);
-                        sprite.setDepth(tileY);  // Y-sorted depth
+                // Track animated tiles
+                if (obj.animated) {
+                    const animSprite = this.add.sprite(tileX, tileY, obj.texture as string, obj.frame);
+                    animSprite.setDepth(tileY + 0.1);  // Just above the base sprite
+                    
+                    if (obj.texture === 'ai_desk') {
+                        animSprite.setDisplaySize(64, 64);
+                    } else if (obj.texture?.startsWith('ai_')) {
+                        animSprite.setDisplaySize(32, 32);
                     }
-
-                    // Track animated tiles
-                    const animType = isAnimatedTile(objTile);
-                    if (animType) {
-                        const animSprite = this.add.sprite(tileX, tileY, objTile.texture, objTile.frame);
-                        animSprite.setDepth(tileY + 0.1);  // Just above the base sprite
-                        animSprite.setAlpha(0);  // Start invisible (we'll use it for glow/overlay)
-                        animSprite.setData('animType', animType);
-                        animSprite.setData('baseX', tileX);
-                        animSprite.setData('baseY', tileY);
-                        this.animatedSprites.push(animSprite);
-                    }
+                    
+                    animSprite.setAlpha(0);
+                    // MapData's isAnimatedTile determines the animType logic. 
+                    // To keep it simple, we check it here:
+                    const tileObj = { texture: obj.texture, frame: obj.frame };
+                    animSprite.setData('animType', isAnimatedTile(tileObj));
+                    animSprite.setData('baseX', tileX);
+                    animSprite.setData('baseY', tileY);
+                    this.animatedSprites.push(animSprite);
                 }
             }
         }
@@ -220,6 +245,13 @@ export default class MainScene extends Phaser.Scene {
             this.anims.create({ key: `${charKey}_right`, frames: this.anims.generateFrameNumbers(charKey, { start: 6, end: 8 }), frameRate: 8, repeat: -1 });
             this.anims.create({ key: `${charKey}_up`, frames: this.anims.generateFrameNumbers(charKey, { start: 9, end: 11 }), frameRate: 8, repeat: -1 });
         });
+
+        // Restore missing cursor and bounds setup
+        if (this.input.keyboard) {
+            this.cursors = this.input.keyboard.createCursorKeys();
+        }
+        this.cameras.main.setBounds(0, 0, this.mapWidth * TILE_SIZE, this.mapHeight * TILE_SIZE);
+        this.physics.world.setBounds(0, 0, this.mapWidth * TILE_SIZE, this.mapHeight * TILE_SIZE);
 
         this.otherPlayers = this.add.group();
 
@@ -480,14 +512,17 @@ export default class MainScene extends Phaser.Scene {
             const tx = playerTileX + dir.dx;
             const ty = playerTileY + dir.dy;
             if (tx >= 0 && tx < this.mapWidth && ty >= 0 && ty < this.mapHeight) {
-                const objTile = this.currentObjectLayer[ty][tx];
-                if (objTile) {
-                    const interactType = isInteractiveObject(objTile);
+                // Check JSON objects
+                const obj = this.mapJson.layers.objects.find(o => o.x === tx && o.y === ty);
+                if (obj) {
+                    const tileObj = { texture: obj.texture, frame: obj.frame };
+                    const interactType = isInteractiveObject(tileObj);
                     if (interactType) {
                         return { x: tx, y: ty, type: interactType };
                     }
                 }
-                const floorTile = this.currentFloorLayer[ty][tx];
+                // Check background layer
+                const floorTile = this.mapJson.layers.background[ty][tx];
                 if (floorTile) {
                     const interactType = isInteractiveObject(floorTile);
                     if (interactType) {

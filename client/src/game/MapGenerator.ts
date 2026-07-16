@@ -2,7 +2,7 @@
 // MapGenerator.ts — Procedural office map generator for different sizes
 // Phase 7: Office Size Selection
 // =============================================================================
-import { TILES, TILE_SIZE, isWallTile as _isWallTile } from './MapData';
+import { TILES, TILE_SIZE, isWallTile as _isWallTile, convertMapToJSON, isBlockingObject, isAnimatedTile, isInteractiveObject } from './MapData';
 
 export type OfficeSize = 'S' | 'M' | 'L' | 'XL';
 
@@ -31,6 +31,7 @@ export interface GeneratedMap {
     privateZoneLayer: any[][];
     deskZones: { id: string, x: number, y: number, w: number, h: number }[];
     getZone: (worldX: number, worldY: number) => string;
+    json?: any; // To store the MapJSON equivalent
 }
 
 // Helper functions scoped to a specific map
@@ -340,6 +341,19 @@ export function generateMap(size: OfficeSize): GeneratedMap {
         return 'public';
     };
 
+    const json = convertMapToJSON(
+        `Office_Layout_${size}`,
+        W,
+        H,
+        floor,
+        deco,
+        obj,
+        isBlockingObject,
+        _isWallTile,
+        isInteractiveObject,
+        (obj) => isAnimatedTile(obj) !== null
+    );
+
     return {
         width: W,
         height: H,
@@ -349,5 +363,6 @@ export function generateMap(size: OfficeSize): GeneratedMap {
         privateZoneLayer: priv,
         deskZones,
         getZone,
+        json,
     };
 }
